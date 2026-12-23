@@ -3,6 +3,8 @@ from typing import Any
 
 import tiktoken
 
+from bm25 import BM25, tokenize
+
 
 def make_schema(
     name: str,
@@ -148,6 +150,27 @@ def build_tool_catalog() -> list[dict[str, Any]]:
     return tools
 
 
+# The search index behind search_tools: each tool becomes one BM25 "document".
+# Example: GITHUB_STAR_REPO becomes the document
+#   "GITHUB_STAR_REPO github Star a GitHub repository on behalf of the authenticated user."
+#   -> ["github", "star", "repo", "github", "star", "a", "github", "repository", "on", ...]
+class ToolIndex:
+    def __init__(self, tools: list[dict[str, Any]]):
+        self.tools = tools
+        self.by_name = {t["name"]: t for t in tools}
+        docs = [tokenize(f"{t['name']} {t['toolkit']} {t['description']}") for t in tools]
+        self.bm25 = BM25(docs)
+
+    # Example: search("star github repository", 2) -> [GITHUB_STAR_REPO schema, ...]
+    def search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        top_indexes = self.bm25.top_k(tokenize(query), limit)
+        return [self.tools[i] for i in top_indexes]
+
+    # Example: get("GITHUB_STAR_REPO") -> its schema;  get("NOT_A_TOOL") -> None
+    def get(self, tool_name: str) -> dict[str, Any] | None:
+        return self.by_name.get(tool_name)
+
+
 if __name__ == "__main__":
     catalog = build_tool_catalog()
     print(f"Total tools: {len(catalog)}")
@@ -163,3 +186,23 @@ if __name__ == "__main__":
     print(f"Generated tools: min {min(generated_counts)}, avg {sum(generated_counts) / len(generated_counts):.1f}, max {max(generated_counts)} tokens")
     print(f"All tools:       avg {sum(token_counts) / len(token_counts):.1f} tokens per schema")
     print(f"Whole catalog:   {sum(token_counts):,} tokens")
+
+    # M2: search the catalog, and compare our BM25 ranking with the rank_bm25 library.
+    from rank_bm25 import BM25Okapi
+
+    index = ToolIndex(catalog)
+    lib = BM25Okapi(index.bm25.docs)
+    queries = [
+        "star github repository",
+        "send slack message",
+        "create issue",
+        "notify the team that the build is broken",
+    ]
+    for query in queries:
+        ours = [t["name"] for t in index.search(query, 5)]
+        lib_scores = lib.get_scores(tokenize(query))
+        lib_top = sorted(range(len(catalog)), key=lambda i: lib_scores[i], reverse=True)[:5]
+        theirs = [catalog[i]["name"] for i in lib_top]
+        print(f"\nQuery: {query!r}")
+        print(f"  ours:      {ours}")
+        print(f"  rank_bm25: {theirs}  ({'same' if ours == theirs else 'DIFFERENT'})")
