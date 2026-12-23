@@ -3,7 +3,7 @@ from typing import Any
 
 import tiktoken
 
-from bm25 import BM25, tokenize
+from registry.bm25 import BM25, tokenize
 
 
 def make_schema(
